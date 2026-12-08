@@ -1,0 +1,201 @@
+name: Build IGWelcome
+on:
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - name: Write source
+        run: |
+          cat > IGWelcome.m <<'EOF_SRC'
+          // IGWelcome.m — welcome badge that opens an Instagram profile with one tap.
+          // Replaces the old third-party Telegram badge. Plain Objective-C, no Substrate needed.
+          // It only shows a badge and opens a link when tapped. No tracking, no network.
+
+          #import <UIKit/UIKit.h>
+          #import <QuartzCore/QuartzCore.h>
+
+          // ===================== Settings (edit, then rebuild) =====================
+          static NSString *const kProfileUsername = @"4o0_v";
+          static NSString *const kProfileWebURL   = @"https://www.instagram.com/4o0_v";
+          static NSString *const kTitleText       = @"أهلاً بك!";
+          static NSString *const kSubtitleText    = @"تابعني على انستغرام  @4o0_v";
+          static const NSTimeInterval kShowDelay  = 1.5;    // seconds after the app becomes active
+          static const NSTimeInterval kAutoHide   = 12.0;   // 0 = stay until closed
+          static const NSInteger kBadgeTag        = 0x1647;
+          // =========================================================================
+
+          @interface IGWelcomeHandler : NSObject
+          @property (nonatomic, weak) UIView *holder;
+          - (void)open;
+          - (void)close;
+          @end
+
+          @implementation IGWelcomeHandler
+          - (void)open {
+              UIApplication *app = [UIApplication sharedApplication];
+              NSURL *appURL = [NSURL URLWithString:[@"instagram://user?username=" stringByAppendingString:kProfileUsername]];
+              NSURL *webURL = [NSURL URLWithString:kProfileWebURL];
+              [app openURL:appURL options:@{} completionHandler:^(BOOL ok) {
+                  if (!ok) [app openURL:webURL options:@{} completionHandler:nil];   // Instagram not installed -> browser
+              }];
+              [self close];
+          }
+          - (void)close {
+              UIView *h = self.holder;
+              if (!h || !h.superview) return;
+              [UIView animateWithDuration:0.25 animations:^{
+                  h.alpha = 0.0;
+                  h.transform = CGAffineTransformMakeTranslation(0, -16);
+              } completion:^(BOOL finished) {
+                  [h removeFromSuperview];
+              }];
+          }
+          @end
+
+          static IGWelcomeHandler *gHandler;
+          static BOOL gScheduled;
+
+          static UIColor *Hex(uint32_t h) {
+              return [UIColor colorWithRed:((h >> 16) & 0xFF) / 255.0 green:((h >> 8) & 0xFF) / 255.0 blue:(h & 0xFF) / 255.0 alpha:1.0];
+          }
+
+          static UIWindow *KeyWindow(void) {
+              UIApplication *app = [UIApplication sharedApplication];
+              for (UIScene *sc in app.connectedScenes) {
+                  if (![sc isKindOfClass:[UIWindowScene class]] || sc.activationState != UISceneActivationStateForegroundActive) continue;
+                  UIWindowScene *ws = (UIWindowScene *)sc;
+                  for (UIWindow *w in ws.windows) if (w.isKeyWindow) return w;
+                  if (ws.windows.firstObject) return ws.windows.firstObject;
+              }
+          #pragma clang diagnostic push
+          #pragma clang diagnostic ignored "-Wdeprecated-declarations"
+              return app.keyWindow;                     // apps without scenes
+          #pragma clang diagnostic pop
+          }
+
+          // Returns NO only when there is no window yet (caller retries).
+          static BOOL ShowBadge(void) {
+              UIWindow *win = KeyWindow();
+              if (!win) return NO;
+              if ([win viewWithTag:kBadgeTag]) return YES;
+
+              CGFloat W = MIN(win.bounds.size.width - 32.0, 360.0), H = 64.0;
+              CGFloat top = win.safeAreaInsets.top + 8.0;
+
+              UIView *holder = [[UIView alloc] initWithFrame:CGRectMake((win.bounds.size.width - W) / 2.0, top, W, H)];
+              holder.tag = kBadgeTag;
+              holder.layer.zPosition = 10000;
+              holder.layer.shadowColor = [UIColor blackColor].CGColor;
+              holder.layer.shadowOpacity = 0.35;
+              holder.layer.shadowRadius = 12.0;
+              holder.layer.shadowOffset = CGSizeMake(0, 6);
+              holder.isAccessibilityElement = YES;
+              holder.accessibilityLabel = [NSString stringWithFormat:@"%@ %@", kTitleText, kSubtitleText];
+              holder.accessibilityTraits = UIAccessibilityTraitLink;
+
+              UIView *clip = [[UIView alloc] initWithFrame:holder.bounds];
+              clip.layer.cornerRadius = 20.0;
+              clip.layer.cornerCurve = kCACornerCurveContinuous;
+              clip.clipsToBounds = YES;
+              [holder addSubview:clip];
+
+              // Rotating Instagram-colored gradient behind a dark inner panel = animated border.
+              CGFloat d = hypot(W, H);
+              CAGradientLayer *g = [CAGradientLayer layer];
+              g.frame = CGRectMake((W - d) / 2.0, (H - d) / 2.0, d, d);
+              g.colors = @[ (id)Hex(0xF58529).CGColor, (id)Hex(0xDD2A7B).CGColor, (id)Hex(0x8134AF).CGColor,
+                            (id)Hex(0x515BD4).CGColor, (id)Hex(0xF58529).CGColor ];
+              CABasicAnimation *spin = [CABasicAnimation animationWithKeyPath:@"transform.rotation"];
+              spin.fromValue = @0;
+              spin.toValue = @(2.0 * M_PI);
+              spin.duration = 4.0;
+              spin.repeatCount = HUGE_VALF;
+              [g addAnimation:spin forKey:@"spin"];
+              [clip.layer addSublayer:g];
+
+              UIView *inner = [[UIView alloc] initWithFrame:CGRectInset(clip.bounds, 2.0, 2.0)];
+              inner.backgroundColor = [UIColor colorWithWhite:0.08 alpha:1.0];
+              inner.layer.cornerRadius = 18.0;
+              inner.layer.cornerCurve = kCACornerCurveContinuous;
+              inner.clipsToBounds = YES;
+              [clip addSubview:inner];
+
+              CGFloat iw = inner.bounds.size.width;
+              UILabel *title = [[UILabel alloc] initWithFrame:CGRectMake(34.0, 9.0, iw - 68.0, 22.0)];
+              title.text = kTitleText;
+              title.textAlignment = NSTextAlignmentCenter;
+              title.font = [UIFont boldSystemFontOfSize:16.0];
+              title.textColor = [UIColor whiteColor];
+              [inner addSubview:title];
+
+              UILabel *sub = [[UILabel alloc] initWithFrame:CGRectMake(12.0, 31.0, iw - 24.0, 20.0)];
+              sub.text = kSubtitleText;
+              sub.textAlignment = NSTextAlignmentCenter;
+              sub.font = [UIFont systemFontOfSize:13.0];
+              sub.textColor = [UIColor colorWithWhite:1.0 alpha:0.75];
+              sub.adjustsFontSizeToFitWidth = YES;
+              sub.minimumScaleFactor = 0.8;
+              [inner addSubview:sub];
+
+              gHandler = [IGWelcomeHandler new];
+              gHandler.holder = holder;
+
+              UIButton *close = [UIButton buttonWithType:UIButtonTypeSystem];
+              close.frame = CGRectMake(iw - 34.0, 4.0, 30.0, 30.0);
+              [close setTitle:@"✕" forState:UIControlStateNormal];
+              close.titleLabel.font = [UIFont systemFontOfSize:13.0];
+              [close setTitleColor:[UIColor colorWithWhite:1.0 alpha:0.6] forState:UIControlStateNormal];
+              [close addTarget:gHandler action:@selector(close) forControlEvents:UIControlEventTouchUpInside];
+              [inner addSubview:close];
+
+              UITapGestureRecognizer *tap = [[UITapGestureRecognizer alloc] initWithTarget:gHandler action:@selector(open)];
+              [holder addGestureRecognizer:tap];
+
+              [win addSubview:holder];
+              holder.alpha = 0.0;
+              holder.transform = CGAffineTransformMakeTranslation(0, -24);
+              [UIView animateWithDuration:0.5 delay:0 usingSpringWithDamping:0.8 initialSpringVelocity:0.4 options:0 animations:^{
+                  holder.alpha = 1.0;
+                  holder.transform = CGAffineTransformIdentity;
+              } completion:nil];
+
+              if (kAutoHide > 0) {
+                  dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(kAutoHide * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                      [gHandler close];
+                  });
+              }
+              return YES;
+          }
+
+          static void TryShow(int attempt) {
+              NSTimeInterval wait = (attempt == 0) ? kShowDelay : 1.0;
+              dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(wait * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                  if (!ShowBadge() && attempt < 6) TryShow(attempt + 1);
+              });
+          }
+
+          __attribute__((constructor))
+          static void IGWelcomeInit(void) {
+              [[NSNotificationCenter defaultCenter] addObserverForName:UIApplicationDidBecomeActiveNotification
+                                                                object:nil
+                                                                 queue:[NSOperationQueue mainQueue]
+                                                            usingBlock:^(NSNotification *note) {
+                  if (gScheduled) return;          // once per app launch
+                  gScheduled = YES;
+                  TryShow(0);
+              }];
+          }
+          EOF_SRC
+      - name: Compile dylib (iOS arm64)
+        run: |
+          xcrun -sdk iphoneos clang -arch arm64 -dynamiclib -fobjc-arc -Wall \
+            -miphoneos-version-min=14.0 \
+            -framework Foundation -framework UIKit -framework QuartzCore \
+            -install_name @executable_path/Frameworks/IGWelcome.dylib \
+            -o IGWelcome.dylib IGWelcome.m
+          file IGWelcome.dylib
+      - uses: actions/upload-artifact@v4
+        with:
+          name: IGWelcome-dylib
+          path: IGWelcome.dylib
